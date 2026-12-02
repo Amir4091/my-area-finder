@@ -1,0 +1,140 @@
+from pathlib import Path
+
+html = r'''<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>My Area Finder — GPS GeoJSON Map</title>
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+<style>
+:root{font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;color:#17212b;background:#f4f7fb}
+*{box-sizing:border-box}body{margin:0}.top{background:#123b5d;color:white;padding:15px 18px}
+h1{font-size:20px;margin:0 0 4px}.sub{font-size:13px;opacity:.85}
+main{max-width:1100px;margin:auto;padding:12px;display:grid;gap:12px}
+.panel{background:white;border:1px solid #dce4ec;border-radius:14px;padding:14px;box-shadow:0 2px 8px #18334d0b}
+.controls{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+label{font-size:12px;font-weight:650;color:#526273;display:block;margin-bottom:6px}
+input,select,button{font:inherit;width:100%;padding:11px;border:1px solid #cbd5df;border-radius:9px;background:white}
+button{background:#1267a5;color:white;border:0;font-weight:700;cursor:pointer}
+button.secondary{background:#e9f1f7;color:#164766}
+button:disabled{opacity:.5;cursor:not-allowed}
+#map{height:55vh;min-height:330px;border-radius:12px;border:1px solid #dce4ec;z-index:1}
+.result{font-size:18px;font-weight:750;margin:4px 0}.muted{font-size:13px;color:#617181;line-height:1.5}
+.status{padding:12px;border-radius:10px;background:#eef5fa;margin-top:10px}
+.good{background:#e8f7ee;color:#145b32}.warn{background:#fff4df;color:#744900}.bad{background:#fdecec;color:#842323}
+.row{display:flex;gap:8px;align-items:center}.row>*{flex:1}
+.small{font-size:12px;color:#687887;margin-top:8px}
+@media(max-width:600px){.controls{grid-template-columns:1fr}#map{height:52vh;min-height:300px}.top{padding:13px}}
+</style>
+</head>
+<body>
+<header class="top"><h1>My Area Finder</h1><div class="sub">Upload your GeoJSON and find which mapped zone you are currently in.</div></header>
+<main>
+<section class="panel">
+ <div class="controls">
+  <div><label for="geoFile">1. Upload GeoJSON file (.geojson / .json)</label><input id="geoFile" type="file" accept=".geojson,.json,application/geo+json,application/json"></div>
+  <div><label for="nameField">2. Area name field</label><select id="nameField" disabled><option>Upload a file first</option></select></div>
+ </div>
+ <div id="fileInfo" class="small">Your file is processed in this browser; it is not uploaded to a server.</div>
+</section>
+<section class="panel">
+ <div class="row">
+  <button id="locateBtn" disabled>Find my current area</button>
+  <button id="watchBtn" class="secondary" disabled>Start live tracking</button>
+ </div>
+ <div id="resultBox" class="status warn" aria-live="polite">
+  <div class="muted">Waiting for GeoJSON file and GPS permission.</div>
+ </div>
+ <div class="small">GPS works best outdoors. Allow location permission and open this page over HTTPS (or localhost). Accuracy depends on your phone's GPS.</div>
+</section>
+<section class="panel" style="padding:8px"><div id="map"></div></section>
+<section class="panel">
+ <b>How to use</b>
+ <ol class="muted"><li>Upload your GeoJSON file.</li><li>If needed, choose the property that contains area/zone names.</li><li>Tap <b>Find my current area</b> and allow location access.</li><li>The app highlights your zone and keeps updating when live tracking is on.</li></ol>
+ <div class="small">Map tiles require an internet connection. Area detection uses the GeoJSON polygons and runs on your device.</div>
+</section>
+</main>
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@turf/turf@7/turf.min.js"></script>
+<script>
+const map=L.map('map').setView([31.5,72.9],8);
+L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png',{maxZoom:20,attribution:'&copy; OpenStreetMap contributors'}).addTo(map);
+let geoLayer=null,features=[],userMarker=null,accuracyCircle=null,watchId=null,selectedField='';
+const fileInput=document.getElementById('geoFile'),fieldSelect=document.getElementById('nameField');
+const locateBtn=document.getElementById('locateBtn'),watchBtn=document.getElementById('watchBtn');
+const resultBox=document.getElementById('resultBox'),fileInfo=document.getElementById('fileInfo');
+function say(html,kind='warn'){resultBox.className='status '+kind;resultBox.innerHTML=html}
+function getFeatures(data){
+ if(data.type==='FeatureCollection') return data.features||[];
+ if(data.type==='Feature') return [data];
+ if(data.type && data.coordinates) return [{type:'Feature',properties:{},geometry:data}];
+ throw new Error('Unsupported GeoJSON. Please use a FeatureCollection, Feature, Polygon or MultiPolygon.');
+}
+function areaName(f,i){
+ const p=f.properties||{};
+ if(selectedField && p[selectedField]!==undefined && p[selectedField]!==null) return String(p[selectedField]);
+ for(const k of ['name','Name','NAME','area','Area','zone','Zone','ward','Ward','UC','uc','label','id']) if(p[k]!==undefined) return String(p[k]);
+ return 'Area '+(i+1);
+}
+function draw(){
+ if(geoLayer) map.removeLayer(geoLayer);
+ geoLayer=L.geoJSON({type:'FeatureCollection',features},{
+  style:{color:'#246b9a',weight:2,fillColor:'#65a9d5',fillOpacity:.13},
+  onEachFeature:(f,l)=>{const i=features.indexOf(f);l.bindTooltip(areaName(f,i),{sticky:true});}
+ }).addTo(map);
+ try{map.fitBounds(geoLayer.getBounds(),{padding:[15,15]});}catch(e){}
+}
+fileInput.addEventListener('change',async e=>{
+ const file=e.target.files[0];if(!file)return;
+ try{
+  const data=JSON.parse(await file.text());features=getFeatures(data).filter(f=>f.geometry && ['Polygon','MultiPolygon'].includes(f.geometry.type));
+  if(!features.length)throw new Error('No Polygon or MultiPolygon features found in this file.');
+  const keys=[...new Set(features.flatMap(f=>Object.keys(f.properties||{})))];
+  fieldSelect.innerHTML='';
+  const auto=document.createElement('option');auto.value='';auto.textContent='Auto-detect area name';fieldSelect.appendChild(auto);
+  keys.forEach(k=>{const o=document.createElement('option');o.value=k;o.textContent=k;fieldSelect.appendChild(o)});
+  selectedField='';fieldSelect.disabled=false;locateBtn.disabled=false;watchBtn.disabled=false;
+  fileInfo.textContent=`Loaded ${file.name} — ${features.length} polygon area(s), ${keys.length} property field(s).`;
+  draw();say(`<div class="result">${features.length} areas loaded</div><div class="muted">Now tap “Find my current area”.</div>`,'good');
+ }catch(err){say('Could not read GeoJSON: '+err.message,'bad');}
+});
+fieldSelect.addEventListener('change',()=>{selectedField=fieldSelect.value;if(features.length)draw()});
+function locate(){
+ if(!navigator.geolocation){say('This browser does not support GPS location.','bad');return}
+ say('Requesting GPS location…');
+ navigator.geolocation.getCurrentPosition(onPosition,onError,{enableHighAccuracy:true,timeout:20000,maximumAge:3000});
+}
+function onPosition(pos){
+ const lat=pos.coords.latitude,lon=pos.coords.longitude,acc=pos.coords.accuracy;
+ const point=turf.point([lon,lat]);
+ const matches=[];
+ features.forEach((f,i)=>{try{if(turf.booleanPointInPolygon(point,f))matches.push(areaName(f,i))}catch(e){}});
+ if(userMarker)map.removeLayer(userMarker);
+ if(accuracyCircle)map.removeLayer(accuracyCircle);
+ userMarker=L.marker([lat,lon]).addTo(map).bindPopup('Your current location').openPopup();
+ accuracyCircle=L.circle([lat,lon],{radius:acc,color:'#1769aa',weight:1,fillOpacity:.08}).addTo(map);
+ map.setView([lat,lon],Math.max(map.getZoom(),15));
+ const coords=`Lat ${lat.toFixed(6)}, Lon ${lon.toFixed(6)} · accuracy ±${Math.round(acc)} m`;
+ if(matches.length){
+  say(`<div class="muted">YOU ARE CURRENTLY IN</div><div class="result">${matches.join(' / ')}</div><div class="muted">${coords}</div>`,'good');
+ }else{
+  say(`<div class="result">You are outside the mapped areas</div><div class="muted">${coords}<br>Check whether your GeoJSON covers this location.</div>`,'warn');
+ }
+}
+function onError(err){
+ const msg={1:'Location permission denied. Please allow location access in browser settings.',2:'GPS position unavailable. Try moving outdoors.',3:'GPS request timed out. Please try again.'};
+ say(msg[err.code]||'Unable to get GPS location.','bad');
+}
+locateBtn.addEventListener('click',locate);
+watchBtn.addEventListener('click',()=>{
+ if(watchId!==null){navigator.geolocation.clearWatch(watchId);watchId=null;watchBtn.textContent='Start live tracking';say('Live tracking stopped.','warn');return}
+ if(!navigator.geolocation){say('GPS is not supported in this browser.','bad');return}
+ watchId=navigator.geolocation.watchPosition(onPosition,onError,{enableHighAccuracy:true,maximumAge:2000,timeout:20000});
+ watchBtn.textContent='Stop live tracking';say('Live tracking started. Your area will update as you move.','good');
+});
+</script>
+</body></html>'''
+path = Path("/mnt/data/my_area_finder.html")
+path.write_text(html, encoding="utf-8")
+print(path, path.stat().st_size)
